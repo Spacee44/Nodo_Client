@@ -1,0 +1,10 @@
+# Versiones fijas (probadas con Python 3.10.20, entorno conda "mi_entorno").
+# En la imagen Docker del nodo, instalar PyTorch de CPU con:
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch==2.14.1
+numpy==1.26.4
+pandas==2.3.3
+scikit-learn==1.7.2
+torch==2.14.1
+pillow==12.3.0
+# solo para preparar_datos.py (los nodos no lo necesitan)
+nuscenes-devkit==1.2.0

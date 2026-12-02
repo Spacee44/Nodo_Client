@@ -1,0 +1,209 @@
+// Contrato gRPC del servidor distribuido de pipelines de entrenamiento.
+//
+// Dos servicios, ambos servidos por el COORDINADOR (puerto 50051):
+//   - Clientes: lo usan el usuario (cliente CLI) y el dashboard.
+//   - Nodos:    lo usan los agentes de las computadoras worker. Los nodos siempre inician
+//               la llamada (pull / consumidores competidores): el coordinador no necesita
+//               conocer la IP de los nodos ni abrir conexiones hacia ellos.
+//
+// Las configuraciones viajan como JSON (config_json) porque cada modelo tiene
+// hiperparámetros distintos (listas, números, booleanos).
+//
+// Regenerar el código Python:
+//   python -m grpc_tools.protoc -I sistema/proto --python_out=sistema \
+//          --grpc_python_out=sistema sistema/proto/entrenamiento.proto
+
+syntax = "proto3";
+
+package entrenamiento;
+
+// ===================================================================== clientes
+service Clientes {
+  // Crea uno o más trabajos (varios si trae grid). Idempotente: un trabajo que ya existe no
+  // se vuelve a ejecutar, se devuelve su estado. Modelo o config inválidos -> INVALID_ARGUMENT.
+  rpc EnviarTrabajo(SolicitudTrabajo) returns (RespuestaEnvio);
+  // Estado de un trabajo, de un grupo (grid) o de todo el sistema si ambos van vacíos.
+  rpc ConsultarEstado(Consulta) returns (Estado);
+  // Métricas y, si se pide, el archivo del modelo entrenado.
+  rpc ObtenerResultado(SolicitudResultado) returns (Resultado);
+  // Flujo de eventos en tiempo real (para el dashboard). Empieza con un evento "estado_inicial".
+  rpc SuscribirEventos(SolicitudEventos) returns (stream Evento);
+}
+
+message SolicitudTrabajo {
+  string modelo = 1;       // "lineal" | "mlp" | "cnn"
+  string config_json = 2;  // hiperparámetros base, p. ej. {"epocas": 20}
+  string grid_json = 3;    // opcional: {"alpha": [0.01, 0.1], "tipo": ["ridge", "lasso"]}
+}
+
+message TrabajoCreado {
+  string job_id = 1;
+  string estado = 2;
+  bool nuevo = 3;          // false si ya existía (envío repetido)
+  string config_json = 4;  // configuración completa con valores por defecto
+}
+
+message RespuestaEnvio {
+  string grupo_id = 1;
+  repeated TrabajoCreado trabajos = 2;
+}
+
+message Consulta {
+  string job_id = 1;
+  string grupo_id = 2;
+}
+
+message EstadoTrabajo {
+  string job_id = 1;
+  string modelo = 2;
+  string config_json = 3;
+  string estado = 4;        // PENDIENTE | CORRIENDO | TERMINADO | FALLIDO
+  string nodo = 5;
+  int32 intento = 6;
+  int32 reasignaciones = 7;
+  int32 epoca = 8;
+  int32 epocas = 9;
+  double perdida = 10;
+  string metricas_json = 11;
+  string error = 12;
+  double tiempo_s = 13;     // tiempo de entrenamiento reportado por el nodo
+}
+
+message EstadoNodo {
+  string nodo_id = 1;
+  string host = 2;
+  string estado = 3;        // VIVO | CAIDO
+  string circuito = 4;      // CERRADO | ABIERTO | SEMIABIERTO
+  repeated string trabajos = 5;
+  double segundos_desde_latido = 6;
+  map<string, int32> slots = 7;
+  map<string, int32> slots_libres = 8;
+}
+
+message Estado {
+  repeated EstadoTrabajo trabajos = 1;
+  repeated EstadoNodo nodos = 2;
+  map<string, int32> conteo = 3;  // trabajos por estado
+  string mejor_job_id = 4;        // con grupo_id: mejor configuración según validación
+  string mejor_json = 5;
+}
+
+message SolicitudResultado {
+  string job_id = 1;
+  bool incluir_modelo = 2;
+}
+
+message Resultado {
+  string job_id = 1;
+  string estado = 2;
+  string resultado_json = 3;
+  bytes modelo = 4;
+  string nombre_modelo = 5;
+}
+
+message SolicitudEventos {
+  bool incluir_avance = 1;  // incluir un evento por época de cada trabajo
+}
+
+message Evento {
+  double tiempo = 1;
+  string tipo = 2;          // estado_inicial, nodo_registrado, nodo_caido, trabajo_creado,
+                            // trabajo_asignado, avance, trabajo_terminado, trabajo_reasignado,
+                            // trabajo_fallido, resultado_duplicado, circuito_abierto, ...
+  string job_id = 3;
+  string nodo_id = 4;
+  string datos_json = 5;
+}
+
+// ===================================================================== nodos
+service Nodos {
+  // Alta del nodo. Si sus datos no son la misma versión que los del coordinador -> FAILED_PRECONDITION.
+  rpc Registrar(InfoNodo) returns (RespuestaRegistro);
+  // Heartbeat periódico. La respuesta puede pedir volver a registrarse o cancelar trabajos.
+  rpc Latido(LatidoNodo) returns (RespuestaLatido);
+  // Pull: el nodo pide trabajo solo para los modelos en los que tiene un slot libre.
+  rpc PedirTrabajo(PeticionTrabajo) returns (Asignacion);
+  // Avance por época (para el dashboard). cancelar=true si el trabajo ya no es de este nodo.
+  rpc ReportarAvance(Avance) returns (Ack);
+  // Checkpoint de la última época: permite reanudar el trabajo en otro nodo.
+  rpc SubirCheckpoint(Checkpoint) returns (Ack);
+  // Resultado final (o error). El coordinador guarda uno solo por job_id.
+  rpc ReportarResultado(ResultadoNodo) returns (Ack);
+}
+
+message InfoNodo {
+  string nodo_id = 1;
+  string host = 2;
+  map<string, int32> slots = 3;          // bulkhead: trabajos simultáneos por modelo
+  string version_datos = 4;
+  repeated string trabajos_en_curso = 5;  // al re-registrarse tras una caída del coordinador
+  int32 cpus = 6;
+}
+
+message RespuestaRegistro {
+  bool aceptado = 1;
+  string mensaje = 2;
+  double intervalo_latido_s = 3;
+}
+
+message LatidoNodo {
+  string nodo_id = 1;
+  map<string, int32> slots_libres = 2;
+  repeated string trabajos_en_curso = 3;
+}
+
+message RespuestaLatido {
+  bool reregistrar = 1;
+  repeated string cancelar = 2;
+}
+
+message PeticionTrabajo {
+  string nodo_id = 1;
+  repeated string modelos = 2;
+}
+
+message Asignacion {
+  bool hay_trabajo = 1;
+  string job_id = 2;
+  string modelo = 3;
+  string config_json = 4;
+  double plazo_s = 5;
+  int32 intento = 6;
+  bytes checkpoint = 7;  // vacío si el trabajo empieza de cero
+}
+
+message Avance {
+  string job_id = 1;
+  string nodo_id = 2;
+  int32 intento = 3;
+  int32 epoca = 4;
+  int32 epocas = 5;
+  double perdida = 6;
+  string extra_json = 7;
+}
+
+message Checkpoint {
+  string job_id = 1;
+  string nodo_id = 2;
+  int32 intento = 3;
+  int32 epoca = 4;
+  bytes datos = 5;
+}
+
+message ResultadoNodo {
+  string job_id = 1;
+  string nodo_id = 2;
+  int32 intento = 3;
+  bool exito = 4;
+  string resultado_json = 5;
+  bytes modelo = 6;
+  string nombre_modelo = 7;
+  string error = 8;
+  bool reintentable = 9;  // false para errores de configuración: no se reintenta
+}
+
+message Ack {
+  bool aceptado = 1;
+  bool cancelar = 2;
+  string mensaje = 3;
+}

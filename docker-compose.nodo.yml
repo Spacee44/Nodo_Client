@@ -1,0 +1,19 @@
+# Se levanta en la computadora de CADA COMPAÑERO (nodo worker).
+# Antes, crear un archivo .env junto a este (ver .env.nodo.ejemplo) y copiar la carpeta datos/.
+#   docker compose -f docker-compose.nodo.yml up -d --build
+services:
+  nodo:
+    build:
+      context: .
+      dockerfile: docker/nodo.Dockerfile
+    image: entrenamiento-nodo:1.0
+    container_name: nodo
+    environment:
+      COORDINADOR: "${COORDINADOR:?Define COORDINADOR en .env}"
+      NODO_ID: "${NODO_ID:?Define NODO_ID en .env}"
+      SLOTS: ${SLOTS:-lineal=2,mlp=2,cnn=1}   # bulkhead: trabajos simultáneos por modelo
+      LIMPIAR: "1"                             # cada arranque empieza sin resultados previos
+    volumes:
+      - ./datos:/datos:ro
+    cpus: ${CPUS:-4}                           # límites de recursos del contenedor
+    mem_limit: ${MEMORIA:-4g}

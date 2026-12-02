@@ -1,0 +1,8 @@
+# Versiones fijas (iguales a las del entorno donde se probaron los pipelines).
+# PyTorch de CPU se instala aparte desde su índice (ver nodo.Dockerfile).
+numpy==1.26.4
+pandas==2.3.3
+scikit-learn==1.7.2
+pillow==12.3.0
+grpcio==1.84.0
+protobuf==7.36.2
